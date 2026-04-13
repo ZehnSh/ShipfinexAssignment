@@ -160,30 +160,48 @@ export class IndexerService implements OnModuleInit {
     const block = await this.provider.getBlock(blockNumber);
     if (!block || block.hash === expectedHash) return null;
 
-    // Walk backwards to find fork point
-    let forkBlock = blockNumber - 1;
-    while (forkBlock >= this.startBlock) {
-      const state = await this.indexerStateModel.findOne({ chainId: 1 });
-      if (!state || forkBlock < state.lastProcessedBlock - 100) break;
+    this.logger.warn(
+      `Block ${blockNumber} hash mismatch: expected ${expectedHash}, got ${block.hash}`,
+    );
 
+    // Walk backwards to find the fork point by checking parent hashes.
+    // Each block's parentHash should match the hash of the previous block.
+    // We limit the walkback to 128 blocks (typical max reorg depth).
+    const maxWalkback = Math.min(128, blockNumber - this.startBlock);
+    let forkBlock = blockNumber - 1;
+
+    for (let i = 0; i < maxWalkback; i++) {
       const chainBlock = await this.provider.getBlock(forkBlock);
       if (!chainBlock) break;
 
-      // Check if any of our stored events at this block match the chain's hash
-      const storedTransfer = await this.transferModel.findOne({
+      // Check if any stored event at this block has a matching hash
+      const storedEvent = await this.transferModel.findOne({
         blockNumber: forkBlock,
+        blockHash: chainBlock.hash,
       });
-      if (
-        storedTransfer &&
-        storedTransfer.blockHash === chainBlock.hash
-      ) {
-        return forkBlock;
-      }
-      if (!storedTransfer) {
-        return forkBlock;
-      }
+
+      if (storedEvent) return forkBlock;
+
+      // Also check other collections in case no transfers existed at this block
+      const storedYield = await this.yieldRoundModel.findOne({
+        blockNumber: forkBlock,
+        blockHash: chainBlock.hash,
+      });
+      if (storedYield) return forkBlock;
+
+      const storedListing = await this.listingModel.findOne({
+        blockNumber: forkBlock,
+        blockHash: chainBlock.hash,
+      });
+      if (storedListing) return forkBlock;
+
+      // No events at this block — it's safe to re-index from here
+      const anyEvent = await this.transferModel.findOne({ blockNumber: forkBlock });
+      if (!anyEvent) return forkBlock;
+
       forkBlock--;
     }
+
     return forkBlock;
   }
 
@@ -283,15 +301,33 @@ export class IndexerService implements OnModuleInit {
     if (!parsed) return;
 
     if (parsed.name === 'RoundOpened') {
+      const matAddr = parsed.args[1].toLowerCase();
+      const snapshotBlock = Number(parsed.args[3]);
+
+      let circulatingSupply = '';
+      try {
+        const matContract = new ethers.Contract(
+          matAddr,
+          ['function getPastCirculatingSupply(uint256) view returns (uint256)'],
+          this.provider,
+        );
+        const supply = await matContract.getPastCirculatingSupply(snapshotBlock);
+        circulatingSupply = supply.toString();
+      } catch (err) {
+        this.logger.warn(
+          `Failed to fetch circulatingSupply for round at snapshot ${snapshotBlock}: ${(err as Error).message}`,
+        );
+      }
+
       await this.yieldRoundModel.updateOne(
         { txHash, logIndex },
         {
           $setOnInsert: {
             roundId: Number(parsed.args[0]),
-            matToken: parsed.args[1].toLowerCase(),
+            matToken: matAddr,
             totalAmount: parsed.args[2].toString(),
-            snapshotBlock: Number(parsed.args[3]),
-            circulatingSupplyAtSnapshot: '',
+            snapshotBlock,
+            circulatingSupplyAtSnapshot: circulatingSupply,
             blockNumber,
             blockHash,
             txHash,
@@ -352,13 +388,16 @@ export class IndexerService implements OnModuleInit {
         { upsert: true },
       );
     } else if (parsed.name === 'Purchased') {
+      const purchasedListingId = Number(parsed.args[0]);
+      const purchasedQty = BigInt(parsed.args[2]);
+
       await this.purchaseModel.updateOne(
         { txHash, logIndex },
         {
           $setOnInsert: {
-            listingId: Number(parsed.args[0]),
+            listingId: purchasedListingId,
             buyer: parsed.args[1].toLowerCase(),
-            quantity: parsed.args[2].toString(),
+            quantity: purchasedQty.toString(),
             totalPrice: parsed.args[3].toString(),
             blockNumber,
             blockHash,
@@ -368,10 +407,20 @@ export class IndexerService implements OnModuleInit {
         },
         { upsert: true },
       );
-      // Update listing's active status based on remaining quantity
-      // We check on-chain or just mark based on events
-      // For simplicity, keep the listing active flag managed by the ListingCancelled event
-      // and full-purchase deactivation
+
+      const listing = await this.listingModel.findOne({ listingId: purchasedListingId });
+      if (listing) {
+        const remaining = BigInt(listing.quantity) - purchasedQty;
+        await this.listingModel.updateOne(
+          { listingId: purchasedListingId },
+          {
+            $set: {
+              quantity: remaining.toString(),
+              active: remaining > 0n,
+            },
+          },
+        );
+      }
     } else if (parsed.name === 'ListingCancelled') {
       const listingId = Number(parsed.args[0]);
       await this.listingModel.updateOne(
