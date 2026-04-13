@@ -1,0 +1,40 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+build/
+
+# Hardhat
+artifacts/
+cache/
+typechain-types/
+ignition/deployments/
+
+# Foundry
+forge-out/
+
+# Coverage
+coverage/
+coverage.json
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+npm-debug.log*
+
+# Temp files
+*.tmp
+*.exp
