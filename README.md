@@ -13,11 +13,12 @@ contracts/                Hardhat 3 + Solidity 0.8.28 + OpenZeppelin v5
     interfaces/IMATToken.sol      Shared interface
     mocks/MockUSDT.sol            6-decimal ERC-20 for local testing
   test/                           50 unit tests — viem + Node Test Runner
-  test/foundry/                   70 fuzz + invariant tests — Foundry
+  test/foundry/                   72 fuzz + invariant tests — Foundry
     MATToken.fuzz.t.sol           Fuzz tests for MATToken
     MATToken.invariant.t.sol      Invariant tests + handler for MATToken
     YieldDistributor.fuzz.t.sol   Fuzz tests for YieldDistributor
     YieldDistributor.invariant.t.sol  Invariant tests + handler
+    YieldDistributor.fakeToken.t.sol  Regression: a fake token cannot drain another round
     SecondaryMarket.fuzz.t.sol    Fuzz tests for SecondaryMarket
     SecondaryMarket.invariant.t.sol   Invariant tests + handler
     Integration.invariant.t.sol   Cross-contract invariant tests
@@ -55,6 +56,16 @@ npx hardhat test
 # Deploy to local Hardhat network
 npx hardhat node                           # terminal 1
 npx hardhat ignition deploy ignition/modules/Deploy.ts --network localhost  # terminal 2
+```
+
+#### Deploy and verify on Base Sepolia
+
+Use a new test wallet that has never held real funds.
+
+```bash
+npx hardhat keystore set TESTNET_PRIVATE_KEY
+npx hardhat keystore set ETHERSCAN_API_KEY
+npx hardhat ignition deploy ignition/modules/Deploy.ts --network baseSepolia --verify
 ```
 
 ### 2. Backend indexer
@@ -98,7 +109,7 @@ npx hardhat test
 
 Tests cover all contract functions using viem and the Node Test Runner: minting, burning, transfer restrictions, KYC approve/revoke, yield round lifecycle, claim mechanics, secondary market listings, partial/full buys, cancellations, and all revert conditions.
 
-#### Foundry fuzz + invariant tests (70 tests)
+#### Foundry fuzz + invariant tests (72 tests)
 
 Requires [Foundry](https://getfoundry.sh/) (`forge`).
 
@@ -195,6 +206,7 @@ Upserts keyed on `(txHash, logIndex)` ensure idempotent re-processing — reinde
 - **Checks-effects-interactions** pattern: all state mutations happen before external calls in `claim()`, `buy()`, and `cancel()`.
 - **SafeERC20** for all USDT interactions — handles non-standard ERC-20s (like real USDT) that don't return `bool`.
 - **Input validation** on every public function: zero-address checks, zero-amount checks, KYC enforcement on every token receive, duplicate claim prevention.
+- **Per-round claim cap** — `openRound` accepts any token address, so vote numbers are untrusted. Each claim is capped at what is left in its own round, so a fake token cannot pay out another round's USDT.
 - **Snapshot at `block.number − 1`** prevents same-block manipulation of yield claims.
 - **No unbounded loops in state-changing functions** — `claim()` is O(1). The only loop is in the `unclaimedYield` view function (free for off-chain callers).
 
