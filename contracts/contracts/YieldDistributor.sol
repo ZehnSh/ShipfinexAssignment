@@ -39,6 +39,8 @@ contract YieldDistributor is ReentrancyGuard {
     error AlreadyClaimed(uint256 roundId, address holder);
     /// @dev Caller had no tokens at the snapshot block.
     error NothingToClaim(uint256 roundId, address holder);
+    /// @dev Share is larger than what is left in this round.
+    error ClaimExceedsRound(uint256 roundId, uint256 remaining, uint256 requested);
 
     // ───────────────────────── Events ─────────────────────────
 
@@ -145,6 +147,9 @@ contract YieldDistributor is ReentrancyGuard {
      * @param roundId The round to claim from.
      * @dev   Share = roundTotal × holderVotes / circulatingSupply at snapshot.
      *        Checks-effects-interactions: state is updated before the transfer.
+     *        `matToken` is caller-supplied in `openRound`, so its vote numbers
+     *        are untrusted. Capping each claim at what is left in the round
+     *        stops a fake token from paying out USDT that belongs to another round.
      */
     function claim(uint256 roundId) external nonReentrant {
         if (roundId >= nextRoundId) revert InvalidRound(roundId);
@@ -159,6 +164,9 @@ contract YieldDistributor is ReentrancyGuard {
         if (holderVotes == 0) revert NothingToClaim(roundId, msg.sender);
 
         uint256 share = (round.totalAmount * holderVotes) / round.circulatingSupplyAtSnapshot;
+
+        uint256 remaining = round.totalAmount - round.claimedAmount;
+        if (share > remaining) revert ClaimExceedsRound(roundId, remaining, share);
 
         // Effects
         hasClaimed[roundId][msg.sender] = true;
